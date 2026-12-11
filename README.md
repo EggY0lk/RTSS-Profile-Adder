@@ -1,5 +1,11 @@
 # RTSS Profile Adder
 
+![Python](https://img.shields.io/badge/python-3776AB?style=flat-square&labelColor=1a1b26&logo=python&logoColor=white)
+![tkinter](https://img.shields.io/badge/tkinter-3776AB?style=flat-square&labelColor=1a1b26&logo=python&logoColor=white)
+![Windows](https://img.shields.io/badge/windows-0078D6?style=flat-square&labelColor=1a1b26&logo=windows&logoColor=white)
+![RTSS](https://img.shields.io/badge/rtss-00A4EF?style=flat-square&labelColor=1a1b26&logo=nvidia&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-7aa2f7?style=flat-square&labelColor=1a1b26)
+
 A lightweight Python/tkinter utility to quickly add running programs to **RivaTuner Statistics Server (RTSS)** profiles.
 
 ## Features
@@ -30,7 +36,7 @@ python rtss_adder.py
 2. Select a program, or click **Grab Active Window (3s delay)** then click into your game
 3. Configure FPS limit / Hooking / Detection Level / OSD as needed
 4. Click **Add to RTSS** — writes `<app>.exe.cfg` to the RTSS Profiles folder
-5. Restart RTSS (and the game) for changes to take effect
+5. **Restart RTSS (and the game) for changes to take effect**
 
 ## Shortcut
 
