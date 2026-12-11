@@ -34,7 +34,7 @@ python rtss_adder.py
 
 ## Shortcut
 
-The repo includes a Windows shortcut at `C:\Tools\RTSS Profile Adder.lnk` that launches the tool via `pythonw.exe` (no console window). Update the shortcut's **Target** and **Start in** paths if you move the repo.
+A Windows shortcut at `C:\Tools\RTSS Profile Adder.lnk` launches the tool via `pythonw.exe` (no console window). It points to the script in this repo. Update the shortcut's **Target** and **Start in** paths if you move the repo.
 
 ## How it works
 
