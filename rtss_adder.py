@@ -417,11 +417,18 @@ class RTSSAdder(tk.Tk):
             return
 
         self.status.set(f"Added {cfg_name} to RTSS Profiles")
-        restart = messagebox.askyesno(
+        
+        # Show explicit notice that the program must be restarted
+        messagebox.showinfo(
             "RTSS Profile Adder",
             f"Profile written:\n{cfg_path}\n\n"
-            "RTSS caches profiles in memory and must be restarted for changes to take effect.\n"
-            "The game must also be restarted after RTSS reloads.\n\n"
+            "IMPORTANT: The program/game you added MUST be restarted after RTSS reloads "
+            "for the FPS limit and hooking settings to take effect.\n\n"
+            "RTSS caches profiles in memory and must be restarted for changes to take effect."
+        )
+        
+        restart = messagebox.askyesno(
+            "RTSS Profile Adder",
             "Restart RTSS now?",
         )
         if restart:
