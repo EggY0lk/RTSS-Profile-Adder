@@ -56,6 +56,17 @@ A Windows shortcut at `C:\Tools\RTSS Profile Adder.lnk` launches the tool via `p
 python rtss_adder.py --selftest --check
 ```
 
+## RTSS keyboard shortcuts
+
+In RivaTuner Statistics Server (RTSS), both **Ctrl + Add** and **Shift + Add** open a picker of currently running processes instead of Windows File Explorer:
+
+| Shortcut | Dialog title / mode | What it does when you select an app |
+|---|---|---|
+| `Ctrl + Add` | Running processes / 3D apps list | Creates a standard custom profile for the running `.exe` so you can set an FPS limit, OSD toggle, or detection level. |
+| `Shift + Add` | Add exclusion (in supported builds) | Creates a profile with Application detection level set to `None`, stopping RTSS from hooking into or showing an overlay on that running app. |
+
+Note: some RTSS versions use the exact same dialog for both shortcuts.
+
 ## License
 
 MIT — free to use, modify, and distribute.
