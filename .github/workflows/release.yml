@@ -1,0 +1,25 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rtss-profile-adder
+          path: target/release/rtss-profile-adder.exe
+          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        run: gh release create "${{ github.ref_name }}" target/release/rtss-profile-adder.exe --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
