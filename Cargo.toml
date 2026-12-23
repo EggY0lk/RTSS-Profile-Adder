@@ -1,0 +1,21 @@
+[package]
+name = "rtss-profile-adder"
+version = "0.1.0"
+edition = "2021"
+description = "Add running programs to RivaTuner Statistics Server (RTSS) profiles"
+
+[dependencies]
+native-windows-gui = { version = "1.0", features = ["list-view", "combobox", "animation-timer"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[bin]]
+name = "rtss-profile-adder"
+path = "src/main.rs"
