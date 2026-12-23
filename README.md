@@ -27,6 +27,12 @@ The original Python script (`rtss_adder.py`) is preserved in the repo and was no
 - RTSS installed (default location: `C:\Program Files (x86)\RivaTuner Statistics Server\`)
 - To build from source: Rust toolchain (cargo/rustc)
 
+## Download
+
+Prebuilt `rtss-profile-adder.exe` releases are attached to each GitHub Release tag (e.g. `v0.1.0`, `v0.1.1`, `v0.1.2`). Download the latest exe from the **Releases** page — no need to build from source.
+
+> **Microsoft Defender SmartScreen warning:** Because the exe is unsigned (no code-signing certificate), Windows Defender SmartScreen may show "Windows protected your PC" the first time you run it. Click **More info** → **Run anyway** to launch it. The exe is open source; you can inspect `src/main.rs` and build it yourself with `cargo build --release` to verify.
+
 ## Build
 
 ```bash
