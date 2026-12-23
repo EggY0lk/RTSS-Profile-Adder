@@ -87,12 +87,14 @@ fn main() {
         handler: None,
     }));
 
+    nwg::init().expect("failed to init GUI");
     build_ui(&mut data.borrow_mut()).expect("failed to build UI");
 
     let weak = Rc::downgrade(&data);
     let handle_events = move |evt: nwg::Event, _evt_data: nwg::EventData, handle: nwg::ControlHandle| {
         let Some(ui) = weak.upgrade() else { return };
-        let mut d = ui.borrow_mut();
+        // Dialogs pump events while a handler still holds the borrow; skip those.
+        let Ok(mut d) = ui.try_borrow_mut() else { return };
 
         match evt {
             nwg::Event::OnButtonClick => {
@@ -120,10 +122,10 @@ fn main() {
         }
     };
 
-    data.borrow_mut().handler = Some(nwg::full_bind_event_handler(
-        &data.borrow().window.handle,
-        handle_events,
-    ));
+    // Drop the shared borrow before borrow_mut, or it panics at startup.
+    let window = data.borrow().window.handle;
+    let handler = nwg::full_bind_event_handler(&window, handle_events);
+    data.borrow_mut().handler = Some(handler);
 
     nwg::dispatch_thread_events();
 }
