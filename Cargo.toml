@@ -5,7 +5,7 @@ edition = "2021"
 description = "Add running programs to RivaTuner Statistics Server (RTSS) profiles"
 
 [dependencies]
-native-windows-gui = { version = "1.0", features = ["list-view", "combobox", "animation-timer"] }
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "persistence"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System",

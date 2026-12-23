@@ -1,51 +1,370 @@
 #![windows_subsystem = "windows"]
 
-//! RTSS Profile Adder — native Windows GUI port of `rtss_adder.py`.
-//!
-//! Builds per-app RTSS profiles (`.cfg`) and writes them to the RTSS Profiles
-//! folder. The exe embeds a `requireAdministrator` manifest (see `build.rs`),
-//! so it always runs elevated; `--selftest --check` stays headless and writes
-//! only to %TEMP%.
+//! RTSS Profile Adder: egui port of `rtss_adder.py`. The exe embeds a
+//! `requireAdministrator` manifest (see `build.rs`); `--selftest --check`
+//! stays headless and writes only to %TEMP%.
 
-use native_windows_gui as nwg;
+use eframe::egui;
 use rtss_profile_adder::build_cfg_text_with_time;
-use std::cell::RefCell;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
-use std::rc::Rc;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, OpenProcess,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, IsWindowVisible, GetWindowThreadProcessId,
-    MB_ICONERROR, MB_OK, MessageBoxW,
+    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    MessageBoxW, MB_ICONERROR, MB_OK,
 };
 
 const RTSS_PROFILES: &str = r"C:\Program Files (x86)\RivaTuner Statistics Server\Profiles";
 const RTSS_EXE: &str = r"C:\Program Files (x86)\RivaTuner Statistics Server\RTSS.exe";
 const PROGRAM_NAME: &str = "RTSS Profile Adder";
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(99, 102, 241);
+const LEVELS: [&str; 4] = ["None", "Low", "Medium", "High"];
 
-struct AppData {
-    window: nwg::Window,
-    list: nwg::ListView,
-    refresh: nwg::Button,
-    grab: nwg::Button,
-    restart: nwg::Button,
-    status: nwg::Label,
-    fps: nwg::TextInput,
-    hook: nwg::CheckBox,
-    detect: nwg::ComboBox<&'static str>,
-    osd: nwg::CheckBox,
-    add: nwg::Button,
-    labels: Vec<nwg::Label>,
-    grab_timer: nwg::AnimationTimer,
-    grab_left: i32,
-    handler: Option<nwg::EventHandler>,
+enum Dialog {
+    Message(String),
+    Overwrite { path: PathBuf, text: String },
+    Restart(PathBuf),
+}
+
+struct App {
+    windows: Vec<(String, String)>,
+    selected: Option<usize>,
+    search: String,
+    fps: String,
+    hook: bool,
+    osd: bool,
+    detection: &'static str,
+    status: String,
+    grab_at: Option<Instant>,
+    dialog: Option<Dialog>,
+    dark: bool,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext) -> Self {
+        load_fonts(&cc.egui_ctx);
+        let dark = cc.storage.and_then(|s| s.get_string("theme")).as_deref() != Some("light");
+        apply_theme(&cc.egui_ctx, dark);
+        let mut app = Self {
+            windows: Vec::new(),
+            selected: None,
+            search: String::new(),
+            fps: String::new(),
+            hook: true,
+            osd: false,
+            detection: LEVELS[0],
+            status: String::new(),
+            grab_at: None,
+            dialog: None,
+            dark,
+        };
+        app.refresh();
+        app
+    }
+
+    fn refresh(&mut self) {
+        self.windows = list_open_windows();
+        self.selected = None;
+        self.status = format!("{} window(s) found", self.windows.len());
+    }
+
+    fn tick_grab(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.grab_at else { return };
+        if Instant::now() < at {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        self.grab_at = None;
+        let hwnd = unsafe { GetForegroundWindow() };
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) };
+        let title = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe = exe_name_for_window(hwnd);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        let Some(exe) = exe else {
+            self.dialog = Some(Dialog::Message("Could not read the active window.".into()));
+            return;
+        };
+        self.search.clear();
+        self.refresh();
+        self.selected = self.windows.iter().position(|(t, e)| *t == title && *e == exe);
+        self.status = match self.selected {
+            Some(_) => format!("Grabbed {exe}"),
+            None => format!("'{title}' ({exe}) is not in the list"),
+        };
+    }
+
+    fn add(&mut self) {
+        let Some((_, exe)) = self.selected.and_then(|i| self.windows.get(i)) else {
+            self.dialog = Some(Dialog::Message("Select a program from the list first.".into()));
+            return;
+        };
+        let fps = self.fps.trim();
+        let limit = match if fps.is_empty() { Ok(0) } else { fps.parse::<i64>() } {
+            Ok(v) if v >= 0 => v,
+            _ => {
+                self.dialog = Some(Dialog::Message(
+                    "FPS limit must be a whole number (or blank).".into(),
+                ));
+                return;
+            }
+        };
+        let base = if exe.to_lowercase().ends_with(".exe") {
+            exe.clone()
+        } else {
+            format!("{exe}.exe")
+        };
+        let path = PathBuf::from(RTSS_PROFILES).join(format!("{base}.cfg"));
+        let text = build_cfg_text_with_time(
+            exe,
+            limit,
+            self.hook,
+            self.detection,
+            self.osd,
+            &current_timestamp(),
+        );
+        if path.exists() {
+            self.dialog = Some(Dialog::Overwrite { path, text });
+        } else {
+            self.write(path, text);
+        }
+    }
+
+    fn write(&mut self, path: PathBuf, text: String) {
+        let _ = std::fs::create_dir_all(RTSS_PROFILES);
+        match std::fs::write(&path, text) {
+            Ok(()) => {
+                self.status = "Profile added. Restart RTSS and the game to apply.".into();
+                self.dialog = Some(Dialog::Restart(path));
+            }
+            Err(err) => {
+                self.dialog = Some(Dialog::Message(format!(
+                    "Failed to write {}:\n{err}",
+                    path.display()
+                )));
+            }
+        }
+    }
+
+    fn restart(&mut self) {
+        match restart_rtss() {
+            Some(err) => self.dialog = Some(Dialog::Message(err)),
+            None => self.status = "RTSS restarted, profiles reloaded".into(),
+        }
+    }
+
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialog.take() else { return };
+        let (message, yes) = match &dialog {
+            Dialog::Message(m) => (m.clone(), None),
+            Dialog::Overwrite { path, .. } => (
+                format!("{} already exists.\n\nOverwrite it?", path.display()),
+                Some("Overwrite"),
+            ),
+            Dialog::Restart(path) => (
+                format!(
+                    "Profile written:\n{}\n\nRestart RTSS now? The game must also be restarted.",
+                    path.display()
+                ),
+                Some("Restart RTSS"),
+            ),
+        };
+        // None = still open, Some(true) = confirmed, Some(false) = dismissed
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(message);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if let Some(yes) = yes {
+                    if ui.add(primary(yes)).clicked() {
+                        answer = Some(true);
+                    }
+                }
+                if ui.button(if yes.is_some() { "Cancel" } else { "OK" }).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() {
+            answer = Some(false);
+        }
+        match (answer, dialog) {
+            (None, dialog) => self.dialog = Some(dialog),
+            (Some(true), Dialog::Overwrite { path, text }) => self.write(path, text),
+            (Some(true), Dialog::Restart(_)) => self.restart(),
+            _ => {}
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let theme = if self.dark { "dark" } else { "light" };
+        storage.set_string("theme", theme.to_string());
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick_grab(ctx);
+
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.heading(PROGRAM_NAME);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if self.dark { "Light mode" } else { "Dark mode" };
+                    if ui.button(label).clicked() {
+                        self.dark = !self.dark;
+                        apply_theme(ctx, self.dark);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+        });
+
+        egui::TopBottomPanel::bottom("settings").show(ctx, |ui| {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label("FPS limit");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.fps)
+                        .hint_text("uncapped")
+                        .desired_width(80.0),
+                );
+                ui.add_space(16.0);
+                ui.label("Detection level");
+                egui::ComboBox::from_id_salt("detection")
+                    .selected_text(self.detection)
+                    .show_ui(ui, |ui| {
+                        for level in LEVELS {
+                            ui.selectable_value(&mut self.detection, level, level);
+                        }
+                    });
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.hook, "Enable hooking");
+                ui.add_space(16.0);
+                ui.checkbox(&mut self.osd, "On-screen display (OSD)");
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(primary("Add to RTSS")).clicked() {
+                    self.add();
+                }
+                if ui.button("Restart RTSS").clicked() {
+                    self.restart();
+                }
+                ui.weak(&self.status);
+            });
+            ui.add_space(10.0);
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Search windows")
+                        .desired_width(300.0),
+                );
+                if ui.button("Refresh").clicked() {
+                    self.refresh();
+                }
+                let grab = match self.grab_at {
+                    Some(at) => format!(
+                        "Grabbing in {}...",
+                        at.saturating_duration_since(Instant::now()).as_secs() + 1
+                    ),
+                    None => "Grab active window (3s)".to_string(),
+                };
+                if ui
+                    .add_enabled(self.grab_at.is_none(), egui::Button::new(grab))
+                    .clicked()
+                {
+                    self.grab_at = Some(Instant::now() + Duration::from_secs(3));
+                    self.status = "Click into the game or app now".into();
+                }
+            });
+            ui.add_space(8.0);
+            let query = self.search.to_lowercase();
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    for (i, (title, exe)) in self.windows.iter().enumerate() {
+                        if !title.to_lowercase().contains(&query)
+                            && !exe.to_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        let row = format!("{exe}   |   {title}");
+                        let button = egui::Button::new(row)
+                            .selected(self.selected == Some(i))
+                            .frame(self.selected == Some(i))
+                            .truncate()
+                            .min_size(egui::vec2(ui.available_width(), 28.0));
+                        if ui.add(button).clicked() {
+                            self.selected = Some(i);
+                        }
+                    }
+                });
+        });
+
+        self.show_dialog(ctx);
+    }
+}
+
+fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).strong()).fill(ACCENT)
+}
+
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+    ctx.all_styles_mut(|style| {
+        style.spacing.button_padding = egui::vec2(14.0, 6.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.visuals.selection.bg_fill = ACCENT;
+        style.visuals.selection.stroke.color = egui::Color32::WHITE;
+        for w in [
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+        ] {
+            w.corner_radius = egui::CornerRadius::same(8);
+        }
+    });
+}
+
+/// Segoe UI, with CJK fallbacks so non-Latin window titles render.
+fn load_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut fallback = 1;
+    for (file, primary) in [("segoeui.ttf", true), ("msyh.ttc", false), ("msgothic.ttc", false)] {
+        let Ok(bytes) = std::fs::read(format!(r"C:\Windows\Fonts\{file}")) else {
+            continue;
+        };
+        fonts
+            .font_data
+            .insert(file.to_string(), egui::FontData::from_owned(bytes).into());
+        let family = fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default();
+        if primary {
+            family.insert(0, file.to_string());
+        } else {
+            family.insert(fallback.min(family.len()), file.to_string());
+            fallback += 1;
+        }
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn main() {
@@ -71,388 +390,18 @@ fn main() {
         return;
     }
 
-    let data = Rc::new(RefCell::new(AppData {
-        window: Default::default(),
-        list: Default::default(),
-        refresh: Default::default(),
-        grab: Default::default(),
-        restart: Default::default(),
-        status: Default::default(),
-        fps: Default::default(),
-        hook: Default::default(),
-        detect: Default::default(),
-        osd: Default::default(),
-        add: Default::default(),
-        labels: Vec::new(),
-        grab_timer: Default::default(),
-        grab_left: 0,
-        handler: None,
-    }));
-
-    nwg::init().expect("failed to init GUI");
-    let mut font = nwg::Font::default();
-    nwg::Font::builder()
-        .family("Segoe UI")
-        .size(17)
-        .build(&mut font)
-        .expect("failed to load font");
-    nwg::Font::set_global_default(Some(font));
-    build_ui(&mut data.borrow_mut()).expect("failed to build UI");
-
-    let weak = Rc::downgrade(&data);
-    let handle_events = move |evt: nwg::Event, _evt_data: nwg::EventData, handle: nwg::ControlHandle| {
-        let Some(ui) = weak.upgrade() else { return };
-        // Dialogs pump events while a handler still holds the borrow; skip those.
-        let Ok(mut d) = ui.try_borrow_mut() else { return };
-
-        match evt {
-            nwg::Event::OnButtonClick => {
-                if handle == d.refresh.handle {
-                    refresh_list(&mut d);
-                } else if handle == d.grab.handle {
-                    start_grab(&mut d);
-                } else if handle == d.restart.handle {
-                    do_restart_rtss(&mut d);
-                } else if handle == d.add.handle {
-                    add_to_rtss(&mut d);
-                }
-            }
-            nwg::Event::OnTimerTick => {
-                if handle == d.grab_timer.handle {
-                    tick_grab(&mut d);
-                }
-            }
-            nwg::Event::OnWindowClose => {
-                if handle == d.window.handle {
-                    nwg::stop_thread_dispatch();
-                }
-            }
-            _ => {}
-        }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([760.0, 560.0])
+            .with_min_inner_size([620.0, 420.0]),
+        ..Default::default()
     };
-
-    // Drop the shared borrow before borrow_mut, or it panics at startup.
-    let window = data.borrow().window.handle;
-    let handler = nwg::full_bind_event_handler(&window, handle_events);
-    data.borrow_mut().handler = Some(handler);
-
-    nwg::dispatch_thread_events();
-}
-
-fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
-    let mut w = nwg::Window::default();
-    nwg::Window::builder()
-        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE)
-        .size((740, 495))
-        .position((100, 100))
-        .title(PROGRAM_NAME)
-        .build(&mut w)?;
-    d.window = w;
-
-    let mut y = 10;
-    let mut b = nwg::Button::default();
-    nwg::Button::builder()
-        .text("Refresh list")
-        .size((100, 30))
-        .position((10, y))
-        .parent(&d.window)
-        .build(&mut b)?;
-    d.refresh = b;
-
-    let mut b = nwg::Button::default();
-    nwg::Button::builder()
-        .text("Grab Active Window (3s delay)")
-        .size((210, 30))
-        .position((115, y))
-        .parent(&d.window)
-        .build(&mut b)?;
-    d.grab = b;
-
-    let mut b = nwg::Button::default();
-    nwg::Button::builder()
-        .text("Restart RTSS")
-        .size((100, 30))
-        .position((330, y))
-        .parent(&d.window)
-        .build(&mut b)?;
-    d.restart = b;
-
-    let mut s = nwg::Label::default();
-    nwg::Label::builder()
-        .text("Ready")
-        .size((290, 22))
-        .position((440, y + 6))
-        .parent(&d.window)
-        .build(&mut s)?;
-    d.status = s;
-
-    y += 42;
-    let mut lv = nwg::ListView::default();
-    nwg::ListView::builder()
-        .size((720, 250))
-        .position((10, y))
-        .parent(&d.window)
-        .list_style(nwg::ListViewStyle::Detailed)
-        .build(&mut lv)?;
-    lv.insert_column(
-        nwg::InsertListViewColumn {
-            index: Some(0),
-            fmt: None,
-            width: Some(460),
-            text: Some("Window title".to_string()),
-        },
-    );
-    lv.insert_column(
-        nwg::InsertListViewColumn {
-            index: Some(1),
-            fmt: None,
-            width: Some(240),
-            text: Some("Executable".to_string()),
-        },
-    );
-    lv.set_headers_enabled(true);
-    d.list = lv;
-
-    y += 262;
-    let mut ti = nwg::TextInput::default();
-    nwg::TextInput::builder()
-        .text("")
-        .size((100, 24))
-        .position((145, y))
-        .parent(&d.window)
-        .build(&mut ti)?;
-    d.fps = ti;
-
-    let mut cb = nwg::CheckBox::default();
-    nwg::CheckBox::builder()
-        .text("Enable Hooking")
-        .size((140, 24))
-        .check_state(nwg::CheckBoxState::Checked)
-        .position((10, y + 34))
-        .parent(&d.window)
-        .build(&mut cb)?;
-    d.hook = cb;
-
-    let mut co = nwg::ComboBox::default();
-    nwg::ComboBox::builder()
-        .collection(vec!["None", "Low", "Medium", "High"])
-        .selected_index(Some(0))
-        .size((110, 24))
-        .position((360, y + 34))
-        .parent(&d.window)
-        .build(&mut co)?;
-    d.detect = co;
-
-    let mut cb2 = nwg::CheckBox::default();
-    nwg::CheckBox::builder()
-        .text("On-Screen Display (OSD)")
-        .size((220, 24))
-        .position((10, y + 68))
-        .parent(&d.window)
-        .build(&mut cb2)?;
-    d.osd = cb2;
-
-    let mut b2 = nwg::Button::default();
-    nwg::Button::builder()
-        .text("Add to RTSS")
-        .size((150, 32))
-        .position((10, y + 102))
-        .parent(&d.window)
-        .build(&mut b2)?;
-    d.add = b2;
-
-    // Labels are destroyed when dropped, so they live in AppData.
-    for (text, x, dy, width) in [
-        ("FPS limit (optional):", 10, 3, 130),
-        ("Leave blank for uncapped (0). Whole number only.", 255, 3, 470),
-        ("Detection level:", 255, 37, 100),
-        (r"Writes <app>.exe.cfg to C:\Program Files (x86)\RivaTuner Statistics Server\Profiles\", 10, 144, 720),
-    ] {
-        let mut label = nwg::Label::default();
-        nwg::Label::builder()
-            .text(text)
-            .position((x, y + dy))
-            .size((width, 22))
-            .parent(&d.window)
-            .build(&mut label)?;
-        d.labels.push(label);
-    }
-
-    refresh_list(d);
-    d.status.set_text(&format!("{} window(s) found", count_items(&d.list)));
-
-    Ok(())
-}
-
-fn count_items(list: &nwg::ListView) -> usize {
-    let mut n = 0;
-    while list.item(n, 0, 1).is_some() {
-        n += 1;
-    }
-    n
-}
-
-fn refresh_list(d: &mut AppData) {
-    while d.list.remove_item(0) {}
-    let wins = list_open_windows();
-    for (title, exe) in &wins {
-        d.list.insert_items_row(None, &[title.as_str(), exe.as_str()]);
-    }
-    d.status.set_text(&format!("{} window(s) found", wins.len()));
-}
-
-fn start_grab(d: &mut AppData) {
-    d.grab_left = 3;
-    d.grab.set_enabled(false);
-    d.status.set_text("Click into the game/app now...");
-    d.grab_timer.start();
-}
-
-fn tick_grab(d: &mut AppData) {
-    if d.grab_left > 0 {
-        d.grab.set_text(&format!("Grabbing in {}...", d.grab_left));
-        d.grab_left -= 1;
-    } else {
-        d.grab_timer.stop();
-        d.grab.set_text("Grab Active Window (3s delay)");
-        d.grab.set_enabled(true);
-        do_grab(d);
-    }
-}
-
-fn do_grab(d: &mut AppData) {
-    let hwnd = unsafe { GetForegroundWindow() };
-    if hwnd.is_null() {
-        show_warning(&d.window, "No active window detected.");
-        return;
-    }
-    let mut buf = [0u16; 256];
-    let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) };
-    let title = String::from_utf16_lossy(&buf[..len as usize]);
-    let Some(exe) = exe_name_for_window(hwnd) else {
-        show_warning(
-            &d.window,
-            &format!("Active window found ('{title}') but its executable could not be read."),
-        );
-        return;
-    };
-    let mut found = None;
-    for i in 0.. {
-        let (Some(c0), Some(c1)) = (d.list.item(i, 0, 256), d.list.item(i, 1, 256)) else {
-            break;
-        };
-        if c0.text == title && c1.text == exe {
-            found = Some(i);
-            break;
-        }
-    }
-    match found {
-        Some(i) => {
-            d.list.select_item(i, true);
-            d.status.set_text(&format!("Grabbed: {title}  ({exe})"));
-        }
-        None => {
-            show_warning(
-                &d.window,
-                &format!(
-                    "Active window '{title}' ({exe}) is not in the current window list. \
-                     Refresh the list and try again, or select it manually."
-                ),
-            );
-        }
-    }
-}
-
-fn do_restart_rtss(d: &mut AppData) {
-    d.restart.set_enabled(false);
-    d.status.set_text("Restarting RTSS...");
-    if let Some(err) = restart_rtss() {
-        d.restart.set_enabled(true);
-        d.status.set_text("Ready");
-        show_error(&d.window, &err);
-    } else {
-        d.status.set_text("RTSS restarted — profiles reloaded");
-    }
-}
-
-fn add_to_rtss(d: &mut AppData) {
-    let Some(i) = d.list.selected_item() else {
-        show_warning(&d.window, "Select a program from the list first.");
-        return;
-    };
-    let Some(exe_item) = d.list.item(i, 1, 256) else { return };
-    let exe = exe_item.text;
-
-    let fps_text = d.fps.text().trim().to_string();
-    let fps_limit: i64 = if fps_text.is_empty() {
-        0
-    } else {
-        match fps_text.parse() {
-            Ok(v) if v >= 0 => v,
-            _ => {
-                show_error(&d.window, "FPS limit must be a whole number (or blank).");
-                return;
-            }
-        }
-    };
-
-    if !is_admin() {
-        show_error(
-            &d.window,
-            "Administrator rights are required to write to the RTSS Profiles folder. \
-             Restart the tool as Administrator.",
-        );
-        return;
-    }
-
-    let _ = std::fs::create_dir_all(RTSS_PROFILES);
-    let base = if exe.to_lowercase().ends_with(".exe") {
-        exe.clone()
-    } else {
-        format!("{exe}.exe")
-    };
-    let cfg_name = format!("{base}.cfg");
-    let cfg_path = PathBuf::from(RTSS_PROFILES).join(&cfg_name);
-
-    if cfg_path.exists() {
-        let yes = ask_yes_no(
-            &d.window,
-            &format!("{cfg_name} already exists in the RTSS Profiles folder.\n\nOverwrite it?"),
-        );
-        if !yes {
-            return;
-        }
-    }
-
-    let detection = d.detect.selection_string().unwrap_or_else(|| "None".to_string());
-    let osd_enabled = matches!(d.osd.check_state(), nwg::CheckBoxState::Checked);
-    let hook_enabled = matches!(d.hook.check_state(), nwg::CheckBoxState::Checked);
-
-    let now = current_timestamp();
-    let text = build_cfg_text_with_time(&exe, fps_limit, hook_enabled, &detection, osd_enabled, &now);
-
-    match std::fs::write(&cfg_path, text) {
-        Ok(_) => {
-            d.status.set_text(&format!("Added {cfg_name} to RTSS Profiles"));
-            show_info(
-                &d.window,
-                &format!(
-                    "Profile written:\n{}\n\n\
-                     IMPORTANT: The program/game you added MUST be restarted after RTSS reloads \
-                     for the FPS limit and hooking settings to take effect.\n\n\
-                     RTSS caches profiles in memory and must be restarted for changes to take effect.",
-                    cfg_path.display()
-                ),
-            );
-            if ask_yes_no(&d.window, "Restart RTSS now?") {
-                do_restart_rtss(d);
-            } else {
-                d.status.set_text(&format!("Added {cfg_name} — restart RTSS and the game to apply"));
-            }
-        }
-        Err(err) => {
-            show_error(&d.window, &format!("Failed to write {cfg_name}:\n{err}"));
-        }
+    if let Err(err) = eframe::run_native(
+        PROGRAM_NAME,
+        options,
+        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+    ) {
+        show_error_none(&format!("Failed to start: {err}"));
     }
 }
 
@@ -495,10 +444,11 @@ fn list_open_windows() -> Vec<(String, String)> {
             return 1;
         }
         let mut buf = [0u16; 256];
-        if unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) } == 0 {
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) };
+        if len == 0 {
             return 1;
         }
-        let title = String::from_utf16_lossy(&buf[..]);
+        let title = String::from_utf16_lossy(&buf[..len as usize]);
         let Some(exe) = exe_name_for_window(hwnd) else { return 1 };
         cb.found.push((title, exe));
         1
@@ -542,55 +492,6 @@ fn wide(s: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
-}
-
-fn show_warning(parent: &nwg::Window, text: &str) {
-    let _ = nwg::modal_message(
-        parent,
-        &nwg::MessageParams {
-            title: PROGRAM_NAME,
-            content: text,
-            buttons: nwg::MessageButtons::Ok,
-            icons: nwg::MessageIcons::Warning,
-        },
-    );
-}
-
-fn show_error(parent: &nwg::Window, text: &str) {
-    let _ = nwg::modal_message(
-        parent,
-        &nwg::MessageParams {
-            title: PROGRAM_NAME,
-            content: text,
-            buttons: nwg::MessageButtons::Ok,
-            icons: nwg::MessageIcons::Error,
-        },
-    );
-}
-
-fn show_info(parent: &nwg::Window, text: &str) {
-    let _ = nwg::modal_message(
-        parent,
-        &nwg::MessageParams {
-            title: PROGRAM_NAME,
-            content: text,
-            buttons: nwg::MessageButtons::Ok,
-            icons: nwg::MessageIcons::Info,
-        },
-    );
-}
-
-fn ask_yes_no(parent: &nwg::Window, text: &str) -> bool {
-    let r = nwg::modal_message(
-        parent,
-        &nwg::MessageParams {
-            title: PROGRAM_NAME,
-            content: text,
-            buttons: nwg::MessageButtons::YesNo,
-            icons: nwg::MessageIcons::Warning,
-        },
-    );
-    r == nwg::MessageChoice::Yes
 }
 
 fn show_error_none(text: &str) {
