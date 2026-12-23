@@ -29,7 +29,6 @@ A lightweight Python/tkinter utility to quickly add running programs to **RivaTu
 # Run directly (will self-elevate via UAC)
 python rtss_adder.py
 
-# Or use the provided shortcut (C:\Tools\RTSS Profile Adder.lnk)
 ```
 
 1. Click **Refresh list** to populate visible windows
