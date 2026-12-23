@@ -1,34 +1,45 @@
 # RTSS Profile Adder
 
-![Python](https://img.shields.io/badge/python-3776AB?style=flat-square&labelColor=1a1b26&logo=python&logoColor=white)
-![tkinter](https://img.shields.io/badge/tkinter-3776AB?style=flat-square&labelColor=1a1b26&logo=python&logoColor=white)
-![Windows](https://img.shields.io/badge/windows-0078D6?style=flat-square&labelColor=1a1b26&logo=windows&logoColor=white)
-![RTSS](https://img.shields.io/badge/rtss-00A4EF?style=flat-square&labelColor=1a1b26&logo=nvidia&logoColor=white)
-![License](https://img.shields.io/badge/license-MIT-7aa2f7?style=flat-square&labelColor=1a1b26)
+![Rust](https://img.shields.io/badge/rust-3776AB?style=for-the-badge&labelColor=1a1b26&logo=rust&logoColor=white)
+![native-windows-gui](https://img.shields.io/badge/native--windows--gui-3776AB?style=for-the-badge&labelColor=1a1b26)
+![windows-sys](https://img.shields.io/badge/windows--sys-3776AB?style=for-the-badge&labelColor=1a1b26)
+![Windows](https://img.shields.io/badge/windows-0078D6?style=for-the-badge&labelColor=1a1b26&logo=windows&logoColor=white)
+![RTSS](https://img.shields.io/badge/rtss-00A4EF?style=for-the-badge&labelColor=1a1b26&logo=nvidia&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-7aa2f7?style=for-the-badge&labelColor=1a1b26)
 
-A lightweight Python/tkinter utility to quickly add running programs to **RivaTuner Statistics Server (RTSS)** profiles.
+A lightweight Windows GUI utility to quickly add running programs to **RivaTuner Statistics Server (RTSS)** profiles. Ported to Rust (`native-windows-gui` + `windows-sys`); builds a standalone `rtss-profile-adder.exe` with an embedded `requireAdministrator` manifest and no console window.
 
 ## Features
 
 - **List visible windows** — shows window title + executable name with a Refresh button
 - **Grab active window (3s delay)** — click into any game/app; it auto-selects in the list
 - **Per-profile settings** — optional FPS limit, Enable Hooking toggle, Detection Level, On-Screen Display (OSD)
-- **Writes native RTSS `.cfg` files** — mirrors the exact section/key format RTSS writes itself
-- **Self-elevates via UAC** — requests Administrator rights on launch when needed
-- **Zero external dependencies** — Python stdlib + tkinter + ctypes only
+- **Writes native RTSS `.cfg` files** — mirrors the exact section/key format RTSS writes itself (byte-for-byte compatible with the original Python `build_cfg_text`, CRLF line endings)
+- **Self-elevates via UAC** — `requireAdministrator` manifest embedded in the exe
+- **No console window** — `#![windows_subsystem = "windows"]`
+- **Headless self-test** — `--selftest --check` writes only to `%TEMP%`
+
+The original Python script (`rtss_adder.py`) is preserved in the repo and was not deleted.
 
 ## Requirements
 
 - Windows 10/11
-- Python 3.8+
 - RTSS installed (default location: `C:\Program Files (x86)\RivaTuner Statistics Server\`)
+- To build from source: Rust toolchain (cargo/rustc)
+
+## Build
+
+```bash
+cargo build --release
+```
+
+Produces `target/release/rtss-profile-adder.exe`. The exe embeds a `requireAdministrator` manifest (via `build.rs` + `rc.exe`), so it elevates on launch; test binaries run unelevated under `cargo test` thanks to `__COMPAT_LAYER = RunAsInvoker` in `.cargo/config.toml`.
 
 ## Usage
 
 ```bash
-# Run directly (will self-elevate via UAC)
-python rtss_adder.py
-
+# Run the built executable (self-elevates via UAC)
+target\release\rtss-profile-adder.exe
 ```
 
 1. Click **Refresh list** to populate visible windows
@@ -39,11 +50,11 @@ python rtss_adder.py
 
 ## Shortcut
 
-A Windows shortcut at `C:\Tools\RTSS Profile Adder.lnk` launches the tool via `pythonw.exe` (no console window). It points to the script in this repo. Update the shortcut's **Target** and **Start in** paths if you move the repo.
+Create a Windows shortcut to `target\release\rtss-profile-adder.exe` (or wherever you place the exe). The embedded manifest requests Administrator rights, and the GUI subsystem means no console window appears.
 
 ## How it works
 
-- Enumerates visible top-level windows via `EnumWindows`
+- Enumerates visible top-level windows via `EnumWindows` (windows-sys)
 - Resolves each window's process executable via `GetWindowThreadProcessId` + `QueryFullProcessImageNameW`
 - Generates a `.cfg` matching RTSS's native format (sections: `[OSD]`, `[Statistics]`, `[Framerate]`, `[Hooking]`, `[Font]`, `[Renderer*]`, `[Info]`)
 - Writes to `C:\Program Files (x86)\RivaTuner Statistics Server\Profiles\` (requires Administrator)
@@ -52,9 +63,14 @@ A Windows shortcut at `C:\Tools\RTSS Profile Adder.lnk` launches the tool via `p
 ## Self-test mode
 
 ```bash
-# Headless verification (writes to a temp folder, no UAC)
-python rtss_adder.py --selftest --check
+# Headless verification (writes to a temp folder under %TEMP%, no UAC, no Python needed)
+target\release\rtss-profile-adder.exe --selftest --check
+
+# or from source
+cargo run -- --selftest --check
 ```
+
+The `.cfg` output is compared against 32 recorded fixtures (every FPS × hooking × detection × OSD combination) in `tests/fixtures/` via `cargo test`, so the Rust port stays byte-for-byte compatible with the Python original without running Python at test time.
 
 ## RTSS keyboard shortcuts
 
@@ -70,3 +86,5 @@ Note: some RTSS versions use the exact same dialog for both shortcuts.
 ## License
 
 MIT — free to use, modify, and distribute.
+
+This project was developed with AI assistance.
