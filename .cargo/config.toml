@@ -1,0 +1,12 @@
+# Cargo local configuration for the RTSS Profile Adder package.
+#
+# The release exe embeds a requireAdministrator manifest (via build.rs),
+# so Windows elevates it on launch. The same manifest would be linked into
+# test binaries, which makes `cargo test` fail with ERROR_ELEVATION_REQUIRED
+# (os error 740) when cargo tries to execute them. Setting __COMPAT_LAYER
+# to RunAsInvoker tells Windows' application-compatibility shim to ignore
+# the manifest's requestedExecutionLevel for cargo-spawned processes, so
+# test binaries run normally while the shipped exe still elevates correctly.
+
+[env]
+__COMPAT_LAYER = "RunAsInvoker"
