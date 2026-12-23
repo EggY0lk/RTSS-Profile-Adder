@@ -42,6 +42,7 @@ struct AppData {
     detect: nwg::ComboBox<&'static str>,
     osd: nwg::CheckBox,
     add: nwg::Button,
+    labels: Vec<nwg::Label>,
     grab_timer: nwg::AnimationTimer,
     grab_left: i32,
     handler: Option<nwg::EventHandler>,
@@ -82,12 +83,20 @@ fn main() {
         detect: Default::default(),
         osd: Default::default(),
         add: Default::default(),
+        labels: Vec::new(),
         grab_timer: Default::default(),
         grab_left: 0,
         handler: None,
     }));
 
     nwg::init().expect("failed to init GUI");
+    let mut font = nwg::Font::default();
+    nwg::Font::builder()
+        .family("Segoe UI")
+        .size(17)
+        .build(&mut font)
+        .expect("failed to load font");
+    nwg::Font::set_global_default(Some(font));
     build_ui(&mut data.borrow_mut()).expect("failed to build UI");
 
     let weak = Rc::downgrade(&data);
@@ -134,7 +143,7 @@ fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
     let mut w = nwg::Window::default();
     nwg::Window::builder()
         .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE)
-        .size((740, 560))
+        .size((740, 495))
         .position((100, 100))
         .title(PROGRAM_NAME)
         .build(&mut w)?;
@@ -171,6 +180,7 @@ fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
     let mut s = nwg::Label::default();
     nwg::Label::builder()
         .text("Ready")
+        .size((290, 22))
         .position((440, y + 6))
         .parent(&d.window)
         .build(&mut s)?;
@@ -200,6 +210,7 @@ fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
             text: Some("Executable".to_string()),
         },
     );
+    lv.set_headers_enabled(true);
     d.list = lv;
 
     y += 262;
@@ -207,7 +218,7 @@ fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
     nwg::TextInput::builder()
         .text("")
         .size((100, 24))
-        .position((130, y))
+        .position((145, y))
         .parent(&d.window)
         .build(&mut ti)?;
     d.fps = ti;
@@ -215,8 +226,9 @@ fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
     let mut cb = nwg::CheckBox::default();
     nwg::CheckBox::builder()
         .text("Enable Hooking")
+        .size((140, 24))
         .check_state(nwg::CheckBoxState::Checked)
-        .position((10, y + 30))
+        .position((10, y + 34))
         .parent(&d.window)
         .build(&mut cb)?;
     d.hook = cb;
@@ -226,7 +238,7 @@ fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
         .collection(vec!["None", "Low", "Medium", "High"])
         .selected_index(Some(0))
         .size((110, 24))
-        .position((300, y + 30))
+        .position((360, y + 34))
         .parent(&d.window)
         .build(&mut co)?;
     d.detect = co;
@@ -234,7 +246,8 @@ fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
     let mut cb2 = nwg::CheckBox::default();
     nwg::CheckBox::builder()
         .text("On-Screen Display (OSD)")
-        .position((10, y + 60))
+        .size((220, 24))
+        .position((10, y + 68))
         .parent(&d.window)
         .build(&mut cb2)?;
     d.osd = cb2;
@@ -242,32 +255,28 @@ fn build_ui(d: &mut AppData) -> Result<(), nwg::NwgError> {
     let mut b2 = nwg::Button::default();
     nwg::Button::builder()
         .text("Add to RTSS")
-        .size((110, 30))
-        .position((130, y + 60))
+        .size((150, 32))
+        .position((10, y + 102))
         .parent(&d.window)
         .build(&mut b2)?;
     d.add = b2;
 
-    let _ = nwg::Label::builder()
-        .text("FPS limit (optional):")
-        .position((10, y + 4))
-        .parent(&d.window)
-        .build(&mut nwg::Label::default());
-    let _ = nwg::Label::builder()
-        .text("Leave blank for uncapped (0). Whole number only.")
-        .position((240, y + 4))
-        .parent(&d.window)
-        .build(&mut nwg::Label::default());
-    let _ = nwg::Label::builder()
-        .text("Detection Level:")
-        .position((240, y + 34))
-        .parent(&d.window)
-        .build(&mut nwg::Label::default());
-    let _ = nwg::Label::builder()
-        .text("Writes <app>.exe.cfg to C:\\Program Files (x86)\\RivaTuner Statistics Server\\Profiles\\")
-        .position((10, y + 92))
-        .parent(&d.window)
-        .build(&mut nwg::Label::default());
+    // Labels are destroyed when dropped, so they live in AppData.
+    for (text, x, dy, width) in [
+        ("FPS limit (optional):", 10, 3, 130),
+        ("Leave blank for uncapped (0). Whole number only.", 255, 3, 470),
+        ("Detection level:", 255, 37, 100),
+        (r"Writes <app>.exe.cfg to C:\Program Files (x86)\RivaTuner Statistics Server\Profiles\", 10, 144, 720),
+    ] {
+        let mut label = nwg::Label::default();
+        nwg::Label::builder()
+            .text(text)
+            .position((x, y + dy))
+            .size((width, 22))
+            .parent(&d.window)
+            .build(&mut label)?;
+        d.labels.push(label);
+    }
 
     refresh_list(d);
     d.status.set_text(&format!("{} window(s) found", count_items(&d.list)));
